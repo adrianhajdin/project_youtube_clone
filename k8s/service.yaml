@@ -1,0 +1,14 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: youtube-clone-service
+  namespace: youtube-app
+spec:
+  type: LoadBalancer
+  selector:
+    app: youtube-clone
+  ports:
+    - name: http
+      port: 80
+      targetPort: 80
+      protocol: TCP
