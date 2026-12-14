@@ -1,0 +1,273 @@
+
+# ============================================================
+# YouTube Clone - Azure DevOps CI/CD Pipeline
+# CI: Validate -> Build Docker Image -> Push to ACR
+# CD: Approval -> Deploy to AKS -> Verify rollout
+# ============================================================
+
+trigger:
+  branches:
+    include:
+      - main
+
+pr:
+  branches:
+    include:
+      - main
+
+# Hosted Ubuntu agent
+pool:
+  vmImage: ubuntu-latest
+
+# Common pipeline variables
+variables:
+  ACR_NAME: 'stdevopsyoutubeacr01'
+  ACR_LOGIN_SERVER: 'stdevopsyoutubeacr01.azurecr.io'
+  IMAGE_REPOSITORY: 'youtube-clone'
+
+  AZURE_SERVICE_CONNECTION: 'sc-azure-aks-iac'
+
+  RESOURCE_GROUP: 'rg-devops-lab'
+  AKS_CLUSTER: 'aks-dev-cluster'
+  K8S_NAMESPACE: 'youtube-app'
+  K8S_DEPLOYMENT: 'youtube-clone'
+  K8S_CONTAINER: 'youtube-clone'
+
+  IMAGE_TAG: '$(Build.BuildId)'
+
+# ============================================================
+# STAGE 1 - VALIDATE (CI)
+# Runs for pull requests and main branch pushes
+# ============================================================
+
+stages:
+
+- stage: Validate
+  displayName: 'CI - Validate React Application'
+
+  jobs:
+  - job: ValidateApplication
+    displayName: 'Install, Test and Build'
+
+    steps:
+    - checkout: self
+
+    - task: NodeTool@0
+      displayName: 'Install Node.js 20'
+      inputs:
+        versionSpec: '20.x'
+
+    - script: |
+        set -euo pipefail
+
+        echo "Node version:"
+        node --version
+
+        echo "NPM version:"
+        npm --version
+
+        echo "Installing dependencies..."
+        npm ci
+      displayName: 'Install npm dependencies'
+
+    - script: |
+        set -euo pipefail
+
+        echo "Running React/Jest tests..."
+
+        npm test -- --watchAll=false --passWithNoTests
+      displayName: 'Run application tests'
+
+    - script: |
+        set -euo pipefail
+
+        echo "Building React application..."
+        npm run build
+
+        test -d build
+        echo "React production build completed successfully."
+      displayName: 'Build React application'
+
+# ============================================================
+# STAGE 2 - BUILD AND PUSH (CI)
+# Runs only after a successful main branch validation
+# ============================================================
+
+- stage: BuildAndPush
+  displayName: 'CI - Build and Push Docker Image'
+
+  dependsOn: Validate
+
+  condition: |
+    and(
+      succeeded(),
+      eq(variables['Build.SourceBranch'], 'refs/heads/main'),
+      ne(variables['Build.Reason'], 'PullRequest')
+    )
+
+  # Secret variable group is available only in this stage.
+  variables:
+  - group: youtube-app-secrets
+
+  jobs:
+  - job: DockerBuildPush
+    displayName: 'Build and Push to Azure Container Registry'
+
+    steps:
+    - checkout: self
+
+    - task: AzureCLI@2
+      displayName: 'Build Docker Image and Push to ACR'
+      inputs:
+        azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+        scriptType: bash
+        scriptLocation: inlineScript
+        inlineScript: |
+          set -euo pipefail
+
+          echo "Logging into Azure Container Registry..."
+
+          az acr login \
+            --name "$(ACR_NAME)"
+
+          IMAGE="$(ACR_LOGIN_SERVER)/$(IMAGE_REPOSITORY)"
+          BUILD_TAG="$(IMAGE_TAG)"
+          COMMIT_TAG="$(Build.SourceVersion)"
+
+          echo "Building Docker image..."
+          echo "Image: ${IMAGE}"
+          echo "Build tag: ${BUILD_TAG}"
+
+          docker build \
+            --build-arg REACT_APP_RAPID_API_KEY \
+            --tag "${IMAGE}:${BUILD_TAG}" \
+            --tag "${IMAGE}:${COMMIT_TAG}" \
+            .
+
+          echo "Pushing build ID tag..."
+          docker push "${IMAGE}:${BUILD_TAG}"
+
+          echo "Pushing commit SHA tag..."
+          docker push "${IMAGE}:${COMMIT_TAG}"
+
+          echo "Images pushed successfully."
+
+          echo "Published image:"
+          echo "${IMAGE}:${BUILD_TAG}"
+
+      env:
+        REACT_APP_RAPID_API_KEY: $(REACT_APP_RAPID_API_KEY)
+
+# ============================================================
+# STAGE 3 - DEPLOY TO AKS (CD)
+# Runs only after BuildAndPush succeeds.
+# Azure DevOps environment approval is checked before deployment.
+# ============================================================
+
+- stage: Deploy
+  displayName: 'CD - Deploy Application to AKS'
+
+  dependsOn: BuildAndPush
+
+  condition: |
+    and(
+      succeeded(),
+      eq(variables['Build.SourceBranch'], 'refs/heads/main'),
+      ne(variables['Build.Reason'], 'PullRequest')
+    )
+
+  jobs:
+  - deployment: DeployToAKS
+    displayName: 'Deploy YouTube Clone to AKS'
+
+    # Approval is configured in Azure DevOps UI,
+    # under this environment's Approvals and checks.
+    environment: 'youtube-app-dev'
+
+    strategy:
+      runOnce:
+        deploy:
+          steps:
+
+          - checkout: self
+
+          - task: AzureCLI@2
+            displayName: 'Authenticate and Deploy to AKS'
+            inputs:
+              azureSubscription: '$(AZURE_SERVICE_CONNECTION)'
+              scriptType: bash
+              scriptLocation: inlineScript
+              inlineScript: |
+                set -euo pipefail
+
+                echo "Installing kubectl and kubelogin..."
+
+                az aks install-cli \
+                  --install-location "$(Agent.TempDirectory)/kubectl" \
+                  --kubelogin-install-location "$(Agent.TempDirectory)/kubelogin"
+
+                export PATH="$(Agent.TempDirectory):$PATH"
+
+                echo "Getting AKS credentials..."
+
+                export KUBECONFIG="$(Agent.TempDirectory)/kubeconfig"
+
+                az aks get-credentials \
+                  --resource-group "$(RESOURCE_GROUP)" \
+                  --name "$(AKS_CLUSTER)" \
+                  --file "$KUBECONFIG" \
+                  --overwrite-existing
+
+                echo "Converting kubeconfig for Azure Pipelines authentication..."
+
+                kubelogin convert-kubeconfig --login azurepipelines
+
+                echo "Checking AKS connectivity..."
+
+                kubectl get nodes
+
+                echo "Checking deployment namespace..."
+
+                kubectl get namespace "$(K8S_NAMESPACE)"
+
+                echo "Deploying Kubernetes Service..."
+
+                kubectl apply \
+                  -f k8s/service.yaml \
+                  --namespace "$(K8S_NAMESPACE)"
+
+                IMAGE="$(ACR_LOGIN_SERVER)/$(IMAGE_REPOSITORY):$(IMAGE_TAG)"
+
+                echo "Deploying image: ${IMAGE}"
+
+                # Replace the image placeholder in the manifest
+                # with the exact image built by this pipeline.
+                sed "s|__IMAGE__|${IMAGE}|g" k8s/deployment.yaml \
+                  | kubectl apply \
+                      --namespace "$(K8S_NAMESPACE)" \
+                      -f -
+
+                echo "Waiting for Kubernetes rollout..."
+
+                kubectl rollout status \
+                  deployment/"$(K8S_DEPLOYMENT)" \
+                  --namespace "$(K8S_NAMESPACE)" \
+                  --timeout=180s
+
+                echo "Deployment status:"
+                kubectl get deployment "$(K8S_DEPLOYMENT)" \
+                  --namespace "$(K8S_NAMESPACE)"
+
+                echo "Pod status:"
+                kubectl get pods \
+                  --namespace "$(K8S_NAMESPACE)" \
+                  -o wide
+
+                echo "Service status:"
+                kubectl get service \
+                  --namespace "$(K8S_NAMESPACE)"
+
+                echo "AKS deployment completed successfully."
+
+            env:
+              SYSTEM_ACCESSTOKEN: $(System.AccessToken)
