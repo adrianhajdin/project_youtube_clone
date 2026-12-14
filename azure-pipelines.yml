@@ -218,9 +218,9 @@ stages:
                   --file "$KUBECONFIG" \
                   --overwrite-existing
 
-                echo "Converting kubeconfig for Azure Pipelines authentication..."
+                echo "Using Azure CLI authentication for AKS..."
 
-                kubelogin convert-kubeconfig --login azurepipelines
+                kubelogin convert-kubeconfig --login azurecli
 
                 echo "Checking AKS connectivity..."
 
