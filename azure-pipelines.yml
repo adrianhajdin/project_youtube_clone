@@ -222,52 +222,41 @@ stages:
 
                 kubelogin convert-kubeconfig --login azurecli
 
-                echo "Checking AKS connectivity..."
 
-                kubectl get nodes
+                echo "Checking AKS connectivity using namespace-scoped permissions..."
+                kubectl get deployments \
+                --namespace "$(K8S_NAMESPACE)"
 
-                echo "Checking deployment namespace..."
-
-                kubectl get namespace "$(K8S_NAMESPACE)"
-
+                 kubectl get pods \
+                 --namespace "$(K8S_NAMESPACE)"
+                
                 echo "Deploying Kubernetes Service..."
-
-                kubectl apply \
-                  -f k8s/service.yaml \
-                  --namespace "$(K8S_NAMESPACE)"
+                kubectl apply -f k8s/service.yaml \
+                --namespace "$(K8S_NAMESPACE)"
 
                 IMAGE="$(ACR_LOGIN_SERVER)/$(IMAGE_REPOSITORY):$(IMAGE_TAG)"
 
                 echo "Deploying image: ${IMAGE}"
 
-                # Replace the image placeholder in the manifest
-                # with the exact image built by this pipeline.
                 sed "s|__IMAGE__|${IMAGE}|g" k8s/deployment.yaml \
-                  | kubectl apply \
-                      --namespace "$(K8S_NAMESPACE)" \
-                      -f -
+                | kubectl apply --namespace "$(K8S_NAMESPACE)" -f -
 
                 echo "Waiting for Kubernetes rollout..."
 
-                kubectl rollout status \
-                  deployment/"$(K8S_DEPLOYMENT)" \
-                  --namespace "$(K8S_NAMESPACE)" \
-                  --timeout=180s
+                kubectl rollout status deployment/"$(K8S_DEPLOYMENT)" \
+                --namespace "$(K8S_NAMESPACE)" \
+                --timeout=180s
 
                 echo "Deployment status:"
                 kubectl get deployment "$(K8S_DEPLOYMENT)" \
                   --namespace "$(K8S_NAMESPACE)"
 
                 echo "Pod status:"
-                kubectl get pods \
-                  --namespace "$(K8S_NAMESPACE)" \
-                  -o wide
+                kubectl get pods --namespace "$(K8S_NAMESPACE)" -o wide
 
                 echo "Service status:"
-                kubectl get service \
-                  --namespace "$(K8S_NAMESPACE)"
+                kubectl get service --namespace "$(K8S_NAMESPACE)"
 
-                echo "AKS deployment completed successfully."
-
+                    echo "AKS deployment completed successfully."
             env:
               SYSTEM_ACCESSTOKEN: $(System.AccessToken)
