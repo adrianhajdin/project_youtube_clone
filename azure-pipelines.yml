@@ -25,7 +25,7 @@ variables:
   ACR_LOGIN_SERVER: 'stdevopsyoutubeacr01.azurecr.io'
   IMAGE_REPOSITORY: 'youtube-clone'
 
-  AZURE_SERVICE_CONNECTION: 'sc-azure-aks-iac'
+  AZURE_SERVICE_CONNECTION: 'sc-azure-aks-iac-wif'
 
   RESOURCE_GROUP: 'rg-devops-lab'
   AKS_CLUSTER: 'aks-dev-cluster'
